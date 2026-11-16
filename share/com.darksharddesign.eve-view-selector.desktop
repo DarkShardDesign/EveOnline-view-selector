@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=EVE View Selector
+GenericName=EVE multibox previews
+Comment=Live windowed EVE client previews on KDE Wayland
+Exec=@REPO_ROOT@/bin/eve-view-selector
+Path=@REPO_ROOT@
+Icon=applications-games
+Terminal=false
+StartupNotify=true
+Categories=Game;
+Keywords=eve;multibox;preview;kde;
+StartupWMClass=com.darksharddesign.eve-view-selector

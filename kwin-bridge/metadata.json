@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPluginCategory": "window-management",
+    "X-Plasma-API": "javascript",
+    "X-KDE-ConfigModule": "kwin/effects/configs/kcm_kwin4_genericscripted",
+    "KPlugin": {
+        "Id": "eve-view-bridge",
+        "Name": "EVE View Selector Bridge",
+        "Description": "Window list and commands for EVE View Selector on KDE Wayland",
+        "License": "GPL",
+        "Version": "1.0.0",
+        "Authors": [
+            {
+                "Name": "EVE View Selector",
+                "Email": ""
+            }
+        ]
+    }
+}
