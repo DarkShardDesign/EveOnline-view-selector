@@ -1,6 +1,5 @@
 /*
- * KWin bridge: runs activate/swap commands from ~/.config/kwinscriptrc
- * [Script-eve-view-bridge] Command=...
+ * KWin bridge: EVE client swap/activate + keep-above for EVE View Selector app windows.
  */
 
 function isEveWindow(w) {
@@ -11,6 +10,62 @@ function isEveWindow(w) {
     var cls = w.resourceClass.toString().toLowerCase();
     return cls.indexOf("steam_app") >= 0 && caption.indexOf("EVE") >= 0;
 }
+
+function previewTitles() {
+    var raw = readConfig("PreviewTitles", "[]");
+    try {
+        return JSON.parse(raw);
+    } catch (e) {
+        return [];
+    }
+}
+
+function isEveViewAppWindow(w) {
+    var c = w.caption.toString();
+    if (c === "EVE View Selector — Setup") {
+        return true;
+    }
+    if (c.indexOf("EVE View · ") === 0) {
+        return true;
+    }
+    if (c.indexOf("EVE - ") === 0) {
+        return false;
+    }
+    var titles = previewTitles();
+    for (var i = 0; i < titles.length; i++) {
+        if (c === titles[i]) {
+            return true;
+        }
+    }
+    var cls = w.resourceClass.toString().toLowerCase();
+    var rname = w.resourceName.toString().toLowerCase();
+    var id = cls + " " + rname;
+    if (id.indexOf("eve-view-selector") >= 0) {
+        return true;
+    }
+    if (id.indexOf("darksharddesign") >= 0) {
+        return true;
+    }
+    return false;
+}
+
+function keepPreviewsEnabled() {
+    return readConfig("KeepPreviewsAbove", "true") === "true";
+}
+
+function syncAppWindowKeepAbove(w) {
+    if (!isEveViewAppWindow(w)) {
+        return;
+    }
+    w.keepAbove = keepPreviewsEnabled();
+}
+
+function syncAllAppWindows() {
+    workspace.windowList().forEach(syncAppWindowKeepAbove);
+}
+
+workspace.windowAdded.connect(syncAppWindowKeepAbove);
+syncAllAppWindows();
 
 function findWindow(id) {
     var found = null;
@@ -31,6 +86,10 @@ function runCommand() {
     try {
         command = JSON.parse(cmd);
     } catch (e) {
+        return;
+    }
+    if (command.action === "sync_keep_above") {
+        syncAllAppWindows();
         return;
     }
     if (!command.id) {

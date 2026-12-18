@@ -15,6 +15,8 @@ SCRIPT_PLUGIN = "eve-view-bridge"
 KWIN_SCRIPT_GROUP = f"Script-{SCRIPT_PLUGIN}"
 KWIN_SCRIPT_FILE = "kwinscriptrc"
 COMMAND_KEY = "Command"
+KEEP_ABOVE_KEY = "KeepPreviewsAbove"
+PREVIEW_TITLES_KEY = "PreviewTitles"
 
 
 @dataclass(frozen=True)
@@ -138,9 +140,85 @@ print("EVEVIEW_LAYOUT:" + JSON.stringify(out));
     return {str(k): (int(v["x"]), int(v["y"])) for k, v in data.items()}
 
 
+def _stored_preview_titles_json() -> str:
+    raw = _kread(PREVIEW_TITLES_KEY, "[]")
+    try:
+        json.loads(raw)
+        return raw
+    except json.JSONDecodeError:
+        return "[]"
+
+
+def register_preview_titles(titles: list[str]) -> None:
+    _kwrite(PREVIEW_TITLES_KEY, json.dumps(titles, ensure_ascii=False))
+
+
+def _app_window_js_filter(titles_json: str) -> str:
+    """Match setup, preview Gtk apps, and bare character window titles."""
+    return f"""
+var __previewTitles = {titles_json};
+function isEveViewAppWindow(w) {{
+    var c = w.caption.toString();
+    if (c === "EVE View Selector — Setup") return true;
+    if (c.indexOf("EVE View · ") === 0) return true;
+    if (c.indexOf("EVE - ") === 0) return false;
+    for (var i = 0; i < __previewTitles.length; i++) {{
+        if (c === __previewTitles[i]) return true;
+    }}
+    var cls = w.resourceClass.toString().toLowerCase();
+    var rname = w.resourceName.toString().toLowerCase();
+    var id = cls + " " + rname;
+    if (id.indexOf("eve-view-selector") >= 0) return true;
+    if (id.indexOf("darksharddesign") >= 0) return true;
+    return false;
+}}
+"""
+
+
+def sync_keep_above_setting(enabled: bool, preview_titles: list[str] | None = None) -> None:
+    """Persist policy for the KWin bridge script and apply to all app windows."""
+    if preview_titles is not None:
+        register_preview_titles(preview_titles)
+    _kwrite(KEEP_ABOVE_KEY, "true" if enabled else "false")
+    sync_all_app_windows_keep_above(enabled)
+    payload = json.dumps({"action": "sync_keep_above"}, separators=(",", ":"))
+    _kwrite(COMMAND_KEY, payload)
+    subprocess.run(
+        ["qdbus6", "org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"],
+        check=False,
+    )
+    time.sleep(0.12)
+    _kwrite(COMMAND_KEY, "")
+
+
+def sync_all_app_windows_keep_above(keep_above: bool) -> None:
+    flag = "true" if keep_above else "false"
+    js = (
+        _app_window_js_filter(_stored_preview_titles_json())
+        + f"""
+var keep = {flag};
+var n = 0;
+workspace.windowList().forEach(function(w) {{
+    if (!isEveViewAppWindow(w)) return;
+    w.keepAbove = keep;
+    n++;
+}});
+print("EVEVIEW_KEEP_ABOVE:" + n);
+"""
+    )
+    _run_kwin_js(js, marker="EVEVIEW_KEEP_ABOVE:")
+
+
+def sync_all_previews_keep_above(keep_above: bool) -> None:
+    """Alias for preview_window retries."""
+    sync_all_app_windows_keep_above(keep_above)
+
+
 def move_preview_window(character_name: str, x: int, y: int) -> None:
     name = character_name.replace("\\", "\\\\").replace('"', '\\"')
     prefix = PREVIEW_CAPTION_PREFIX.replace("\\", "\\\\").replace('"', '\\"')
+    keep = _kread(KEEP_ABOVE_KEY, "true") == "true"
+    keep_js = "true" if keep else "false"
     js = f"""
 var name = "{name}";
 var prefix = "{prefix}";
@@ -159,6 +237,7 @@ if (!target) {{
         width: g.width,
         height: g.height
     }};
+    target.keepAbove = {keep_js};
     print("EVEVIEW_LAYOUT_MOVE:ok");
 }}
 """

@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
+gi.require_version("Gio", "2.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .config import Settings
-from .kwin import EveWindow, preview_window_caption
+from .kwin import (
+    EveWindow,
+    preview_layout_key,
+    preview_window_caption,
+    sync_all_previews_keep_above,
+)
+from .layer_shell_util import apply_app_keep_above
 
 _CSS_APPLIED = False
 
@@ -47,6 +55,20 @@ def _apply_global_css(settings: Settings) -> None:
     _CSS_APPLIED = True
 
 
+_PREVIEW_APPS: dict[str, Gtk.Application] = {}
+
+
+def _preview_application(layout_key: str) -> Gtk.Application:
+    safe = re.sub(r"[^a-zA-Z0-9]+", "-", layout_key.lower()).strip("-") or "client"
+    app_id = f"com.darksharddesign.eve-view-selector.preview.{safe}"
+    app = _PREVIEW_APPS.get(app_id)
+    if app is None:
+        app = Gtk.Application(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        _PREVIEW_APPS[app_id] = app
+    return app
+
+
 class ClientPreviewWindow(Gtk.ApplicationWindow):
     """Separate draggable preview; native title bar when enabled (KDE drag)."""
 
@@ -58,16 +80,19 @@ class ClientPreviewWindow(Gtk.ApplicationWindow):
         *,
         stack_index: int,
         on_click: Callable[[str], None],
-        on_closed: Callable[[str], None],
+        on_closed: Callable[[str], None],  # layout key (stable character name)
         on_open_config: Callable[[], None],
     ) -> None:
-        super().__init__(application=app)
+        layout_key = preview_layout_key(eve_window.short_name)
+        preview_app = _preview_application(layout_key)
+        super().__init__(application=preview_app)
         self.settings = settings
         self.eve_window = eve_window
         self._on_click = on_click
         self._on_closed = on_closed
         self._on_open_config = on_open_config
         self._title_mode: bool | None = None
+        self._keep_above_sources: list[int] = []
 
         self.add_css_class("eve-client-preview")
         self.set_resizable(False)
@@ -111,6 +136,7 @@ class ClientPreviewWindow(Gtk.ApplicationWindow):
 
         self.connect("close-request", self._on_close)
         self.connect("realize", self._on_realize)
+        self.connect("unmap", self._on_unmap)
         self.connect("notify::mapped", self._on_mapped)
         _apply_global_css(settings)
         self._apply_active_style(eve_window.active)
@@ -118,6 +144,10 @@ class ClientPreviewWindow(Gtk.ApplicationWindow):
     @property
     def client_id(self) -> str:
         return self.eve_window.id
+
+    @property
+    def layout_key(self) -> str:
+        return preview_layout_key(self.eve_window.short_name)
 
     def _apply_title_bar(self, settings: Settings, eve_window: EveWindow) -> None:
         want = settings.show_title_bar
@@ -137,6 +167,11 @@ class ClientPreviewWindow(Gtk.ApplicationWindow):
     def _on_realize(self, *_args) -> None:
         self._apply_keep_above()
 
+    def _on_unmap(self, *_args) -> None:
+        for sid in self._keep_above_sources:
+            GLib.source_remove(sid)
+        self._keep_above_sources.clear()
+
     def _on_mapped(self, *_args) -> None:
         self._apply_keep_above()
         self.set_title(
@@ -147,9 +182,25 @@ class ClientPreviewWindow(Gtk.ApplicationWindow):
         )
 
     def _apply_keep_above(self) -> None:
-        if not hasattr(self, "set_keep_above"):
+        apply_app_keep_above(self, enabled=bool(self.settings.always_on_top))
+        self._schedule_kwin_keep_above()
+
+    def _schedule_kwin_keep_above(self) -> None:
+        for sid in self._keep_above_sources:
+            GLib.source_remove(sid)
+        self._keep_above_sources.clear()
+        if not self.get_mapped():
             return
-        self.set_keep_above(self.settings.always_on_top)
+        for delay_ms in (0, 400, 1200, 2500, 4000):
+            sid = GLib.timeout_add(delay_ms, self._apply_kwin_keep_above)
+            self._keep_above_sources.append(sid)
+
+    def _apply_kwin_keep_above(self) -> bool:
+        try:
+            sync_all_previews_keep_above(bool(self.settings.always_on_top))
+        except Exception:
+            pass
+        return False
 
     def update_eve_window(self, eve_window: EveWindow) -> None:
         self.eve_window = eve_window
@@ -206,7 +257,10 @@ class ClientPreviewWindow(Gtk.ApplicationWindow):
         self._on_click(self.client_id)
 
     def _on_close(self, _window) -> bool:
-        self._on_closed(self.client_id)
+        for sid in self._keep_above_sources:
+            GLib.source_remove(sid)
+        self._keep_above_sources.clear()
+        self._on_closed(self.layout_key)
         return False
 
     def _apply_active_style(self, active: bool) -> None:

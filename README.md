@@ -24,8 +24,10 @@ Close the **setup window** (X or **Quit**) to quit the app entirely. Closing a p
 ## Requirements
 
 ```bash
-sudo pacman -S python-gobject gtk4 python-dbus python-pillow
+sudo pacman -S python-gobject gtk4 python-dbus python-pillow kde-cli-tools
 ```
+
+Preview **always on top** on Plasma Wayland uses the **KWin bridge** (`keepAbove` on app windows). Each preview uses its own Wayland app id so Plasma does not tab them into one strip. After updates, rebuild (`./scripts/make-dist.sh`), run `./install.sh`, and `./scripts/install-kwin-bridge.sh` if the bridge changed.
 
 EVE clients must use windowed mode (`EVE - Character Name` titles).
 
@@ -39,16 +41,30 @@ Preview layout positions are saved under `preview_layout` (keyed by character sh
 
 ### Installed copy (recommended)
 
-Build a small distribution folder, then install to `~/.local/share/eve-view-selector`:
+Build a distribution folder (or tarball), then one-command install:
 
 ```bash
 ./scripts/make-dist.sh
 cd dist/eve-view-selector
-./install.sh              # application menu + ~/.local/bin link
+./install.sh              # app + menu + KWin bridge + ~/.local/bin link
 ./install.sh --desktop    # also ~/Desktop shortcut
 ```
 
-You can copy `dist/eve-view-selector` to another machine or USB and run `install.sh` there.
+Copy to another PC — **either** copy the folder **or** the tarball:
+
+```bash
+# Folder (from repo): already at dist/eve-view-selector — just run ./install.sh there.
+
+# Tarball (file is dist/eve-view-selector.tar.gz, one level above the folder):
+cd dist
+tar -xzf eve-view-selector.tar.gz
+cd eve-view-selector
+./install.sh
+```
+
+Do not run `tar` from inside `dist/eve-view-selector/`; the `.tar.gz` is in `dist/`.
+
+Uninstall from the installed copy: `./uninstall.sh` (or remove `~/.local/share/eve-view-selector` manually).
 
 ### Run from git checkout (dev)
 
@@ -60,3 +76,9 @@ You can copy `dist/eve-view-selector` to another machine or USB and run `install
 Uses the repo path directly; re-run if you move the checkout.
 
 On Plasma, a new desktop icon may need **Right click → Allow Launching** once.
+
+## License
+
+Released under the [MIT License](LICENSE). Free to use, modify, and distribute.
+
+**Use at your own risk.** This project is not affiliated with or endorsed by CCP Games. You are responsible for compliance with EVE Online’s terms of service and any applicable laws.

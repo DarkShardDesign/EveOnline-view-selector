@@ -3,5 +3,4 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
-# Fix gtk4-layer-shell vs libwayland-client link order on some Arch/CachyOS builds.
 exec python3 -m eve_view_selector "$@"

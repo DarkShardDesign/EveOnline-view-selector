@@ -11,7 +11,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from .config import Settings
-from .kwin import EveWindow, list_eve_windows
+from .kwin import EveWindow, list_eve_windows, sync_keep_above_setting
+from .layer_shell_util import apply_app_keep_above
 
 
 class ConfigDialog(Gtk.ApplicationWindow):
@@ -91,6 +92,7 @@ class ConfigDialog(Gtk.ApplicationWindow):
 
         self._always_on_top = Gtk.CheckButton(label="Always on top")
         self._always_on_top.set_active(settings.always_on_top)
+        self._always_on_top.connect("toggled", self._on_always_on_top_toggled)
         grid.attach(self._always_on_top, 0, 3, 2, 1)
 
         self._show_title_bar = Gtk.CheckButton(label="Show preview window title bar (drag here)")
@@ -114,7 +116,25 @@ class ConfigDialog(Gtk.ApplicationWindow):
         outer.append(buttons)
 
         self.connect("close-request", self._on_close_request)
+        self.connect("realize", self._on_realize_keep_above)
+        self.connect("notify::mapped", self._on_realize_keep_above)
+        apply_app_keep_above(self, enabled=settings.always_on_top)
         self._refresh_clients()
+
+    def apply_keep_above(self, enabled: bool) -> None:
+        self._settings.always_on_top = enabled
+        apply_app_keep_above(self, enabled=enabled)
+
+    def _on_always_on_top_toggled(self, _check) -> None:
+        enabled = self._always_on_top.get_active()
+        apply_app_keep_above(self, enabled=enabled)
+        try:
+            sync_keep_above_setting(enabled, preview_titles=None)
+        except Exception:
+            pass
+
+    def _on_realize_keep_above(self, *_args) -> None:
+        apply_app_keep_above(self, enabled=self._settings.always_on_top)
 
     def sync_from_settings(self, settings: Settings) -> None:
         self._settings = settings

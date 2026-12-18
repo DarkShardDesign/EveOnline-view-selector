@@ -19,4 +19,4 @@ kwriteconfig6 --file kwinrc --group Plugins --key "${PLUGIN_ID}Enabled" true
 qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 || true
 
 echo "Installed and enabled KWin script '${PLUGIN_ID}'."
-echo "Restart KWin or log out/in if previews do not update window geometry on click."
+echo "If keep-above still fails, restart KWin (log out/in) once so the updated script loads."

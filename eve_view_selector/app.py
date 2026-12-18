@@ -21,7 +21,10 @@ from .kwin import (
     list_eve_windows,
     move_preview_window,
     preview_layout_key,
+    preview_window_caption,
     send_command,
+    sync_all_app_windows_keep_above,
+    sync_keep_above_setting,
 )
 from .preview_window import ClientPreviewWindow
 from .screenshot import capture_window_thumbnail, pil_to_bytes
@@ -34,14 +37,16 @@ class EveViewSelectorApp(Gtk.Application):
         self._skip_config = skip_config
         self.settings = Settings.load()
         self._config_dialog: ConfigDialog | None = None
+        # Keyed by character layout key (stable); not KWin internal id (changes / glitches on swap).
         self._preview_windows: dict[str, ClientPreviewWindow] = {}
+        self._selected_character_keys: set[str] = set()
         self._poll_source: int | None = None
         self._thumb_source: int | None = None
         self._known_windows: list[EveWindow] = []
         self._executor = ThreadPoolExecutor(max_workers=4)
         self._poll_in_flight = False
         self._thumb_busy: set[str] = set()
-        self._user_closed_previews: set[str] = set()
+        self._user_closed_previews: set[str] = set()  # layout keys
         self._sigint_count = 0
 
     def do_startup(self) -> None:
@@ -116,6 +121,9 @@ class EveViewSelectorApp(Gtk.Application):
 
     def _on_config_confirmed(self, settings: Settings, clients: list[EveWindow]) -> None:
         self.settings = settings
+        self._selected_character_keys = {
+            preview_layout_key(c.short_name) for c in clients
+        }
         self._user_closed_previews.clear()
         self._destroy_previews()
         self._open_previews_now(clients)
@@ -124,7 +132,22 @@ class EveViewSelectorApp(Gtk.Application):
         self._ensure_thumbnails()
         GLib.idle_add(self._schedule_window_poll)
 
+    def _preview_titles(self) -> list[str]:
+        return [
+            preview_window_caption(
+                p.eve_window.short_name,
+                show_title_bar=self.settings.show_title_bar,
+            )
+            for p in self._preview_windows.values()
+        ]
+
     def _apply_settings_to_previews(self) -> None:
+        sync_keep_above_setting(
+            self.settings.always_on_top,
+            self._preview_titles(),
+        )
+        if self._config_dialog is not None:
+            self._config_dialog.apply_keep_above(self.settings.always_on_top)
         for preview in self._preview_windows.values():
             preview.apply_settings(self.settings)
         self._restart_thumbnail_timer()
@@ -196,8 +219,17 @@ class EveViewSelectorApp(Gtk.Application):
                 pass
             return False
 
+        def re_keep_above(*_args) -> bool:
+            if self.settings.always_on_top:
+                try:
+                    sync_all_app_windows_keep_above(True)
+                except Exception:
+                    pass
+            return False
+
         for delay_ms in (120, 400, 900):
             GLib.timeout_add(delay_ms, place)
+        GLib.timeout_add(1100, re_keep_above)
 
     def _ensure_poll(self) -> None:
         if self._poll_source is not None:
@@ -248,26 +280,53 @@ class EveViewSelectorApp(Gtk.Application):
 
         future.add_done_callback(done)
 
+    def _refresh_selected_character_keys(self, windows: list[EveWindow]) -> None:
+        if self._selected_character_keys:
+            return
+        by_id = {w.id: preview_layout_key(w.short_name) for w in windows}
+        self._selected_character_keys = {
+            by_id[wid]
+            for wid in self.settings.selected_client_ids
+            if wid in by_id
+        }
+
+    def _selected_eve_windows(self, windows: list[EveWindow]) -> list[EveWindow]:
+        self._refresh_selected_character_keys(windows)
+        if self._selected_character_keys:
+            return [
+                w
+                for w in windows
+                if preview_layout_key(w.short_name) in self._selected_character_keys
+            ]
+        return [w for w in windows if self.settings.is_client_selected(w.id)]
+
     def _apply_window_list(self, windows: list[EveWindow]) -> None:
         self._poll_in_flight = False
-        selected = [w for w in windows if self.settings.is_client_selected(w.id)]
+        if not windows:
+            return
+
+        selected = self._selected_eve_windows(windows)
         self._known_windows = selected
+        self.settings.selected_client_ids = [w.id for w in selected]
+        by_name = {preview_layout_key(w.short_name): w for w in selected}
+        live_keys = set(by_name)
 
-        live = {w.id for w in selected}
-        for wid in list(self._preview_windows):
-            if wid not in live:
-                self._preview_windows.pop(wid).destroy()
+        for key in list(self._preview_windows):
+            if key not in live_keys:
+                self._preview_windows.pop(key).destroy()
 
+        need_keep_above_sync = False
         for index, eve_window in enumerate(sorted(selected, key=lambda w: w.caption.lower())):
-            if eve_window.id in self._user_closed_previews:
+            key = preview_layout_key(eve_window.short_name)
+            if key in self._user_closed_previews:
                 continue
             if self.settings.hide_active_preview and eve_window.active:
-                preview = self._preview_windows.get(eve_window.id)
+                preview = self._preview_windows.get(key)
                 if preview is not None:
                     preview.set_visible(False)
                 continue
 
-            preview = self._preview_windows.get(eve_window.id)
+            preview = self._preview_windows.get(key)
             if preview is None:
                 preview = ClientPreviewWindow(
                     self,
@@ -278,16 +337,22 @@ class EveViewSelectorApp(Gtk.Application):
                     on_closed=self._on_preview_closed,
                     on_open_config=self._open_config,
                 )
-                self._preview_windows[eve_window.id] = preview
-                preview.present()
+                self._preview_windows[key] = preview
+                need_keep_above_sync = True
                 px, py = self._layout_xy_for(eve_window, index)
-                name = preview_layout_key(eve_window.short_name)
-                self._restore_preview_position(name, px, py)
+                preview.present()
+                self._restore_preview_position(key, px, py)
             else:
                 preview.set_visible(True)
                 preview.update_eve_window(eve_window)
 
             self._schedule_thumbnail(eve_window)
+
+        if need_keep_above_sync:
+            sync_keep_above_setting(
+                self.settings.always_on_top,
+                self._preview_titles(),
+            )
 
     def _schedule_thumbnail(self, window: EveWindow) -> None:
         if window.id in self._thumb_busy:
@@ -326,7 +391,10 @@ class EveViewSelectorApp(Gtk.Application):
 
     def _apply_thumbnail(self, window_id: str, png: bytes) -> bool:
         self._thumb_busy.discard(window_id)
-        preview = self._preview_windows.get(window_id)
+        preview = next(
+            (p for p in self._preview_windows.values() if p.client_id == window_id),
+            None,
+        )
         if preview is None:
             return False
         preview.set_thumbnail_png(png)
@@ -339,11 +407,12 @@ class EveViewSelectorApp(Gtk.Application):
             send_command(action, window_id)
 
         self._executor.submit(work)
-        GLib.idle_add(self._schedule_window_poll)
+        # Window list is updated on the regular timer; an immediate poll after swap used to
+        # briefly miss clients and tear down preview windows (keyed by unstable KWin ids).
 
-    def _on_preview_closed(self, window_id: str) -> None:
-        self._preview_windows.pop(window_id, None)
-        self._user_closed_previews.add(window_id)
+    def _on_preview_closed(self, layout_key: str) -> None:
+        self._preview_windows.pop(layout_key, None)
+        self._user_closed_previews.add(layout_key)
         if not self._preview_windows and self._config_dialog is None:
             self._exit_application()
 
